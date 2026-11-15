@@ -552,6 +552,8 @@ impl CodeGen {
                         .map(|ordering| FInstr::AtomicLoad(ordering, address.clone(), ret_type.clone())),
                     (Some("store_ptr"), [(address, _), (value, value_ft), (order, _)]) => atomic_ordering(order)
                         .map(|ordering| FInstr::AtomicStore(ordering, address.clone(), value.clone(), value_ft.clone())),
+                    (Some("exchange_ptr"), [(address, _), (value, value_ft), (order, _)]) => atomic_ordering(order)
+                        .map(|ordering| FInstr::AtomicRmw(AtomicOp::Exchange, ordering, address.clone(), value.clone(), value_ft.clone())),
                     (Some(kind), [(address, _), (value, value_ft), (order, _)]) => {
                         let op = if kind.starts_with("add_") { Some(AtomicOp::Add) }
                             else if kind.starts_with("sub_") { Some(AtomicOp::Sub) }

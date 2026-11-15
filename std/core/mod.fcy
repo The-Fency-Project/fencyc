@@ -41,6 +41,9 @@ module std {
             pub struct AtomicI32 { pub value: i32 }
             pub struct AtomicInt { pub value: int }
             pub struct AtomicPtr<T> { pub value: ptr }
+            pub extern func load_ptr(address: *AtomicPtr, ordering: uint) -> ptr;
+            pub extern func store_ptr(address: *AtomicPtr, value: ptr, ordering: uint);
+            pub extern func exchange_ptr(address: *AtomicPtr, value: ptr, ordering: uint) -> ptr;
 
             pub extern func add_ubyte(address: *AtomicUbyte, value: ubyte, ordering: uint) -> ubyte;
             pub extern func sub_ubyte(address: *AtomicUbyte, value: ubyte, ordering: uint) -> ubyte;
