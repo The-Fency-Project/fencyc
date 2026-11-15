@@ -492,7 +492,9 @@ impl CodeGen {
                 let (fargs, args_ft, boundary) = self.lower_call_args(&args, &params, &ret_type);
 
                 let generics = func_dat.name.get_generics();
-                let generated_fname = match generics.is_empty() {
+                let canonical_name = func_dat.name.path_to_string();
+                let is_atomic = canonical_name.starts_with("std::core::atomic::");
+                let generated_fname = match generics.is_empty() || is_atomic {
                     false => {
                         let res = self.gen_generic_func(
                             &func_dat.name.path_to_string(),
@@ -544,11 +546,12 @@ impl CodeGen {
                     FVal::UConst(4) => Some(AtomicOrdering::SeqCst),
                     _ => None,
                 };
-                let atomic_kind = requested_name
-                    .strip_prefix("std::core::atomic::")
-                    .or_else(|| requested_name.strip_prefix("atomic::"))
-                    .or_else(|| requested_name.split_once("::atomic::").map(|(_, kind)| kind));
+                let atomic_kind = canonical_name.strip_prefix("std::core::atomic::");
                 let builtin_atomic = match (atomic_kind, fargs.as_slice()) {
+                    (Some("load_ptr"), [(address, _), (order, _)]) => atomic_ordering(order)
+                        .map(|ordering| FInstr::AtomicLoad(ordering, address.clone(), ret_type.clone())),
+                    (Some("store_ptr"), [(address, _), (value, value_ft), (order, _)]) => atomic_ordering(order)
+                        .map(|ordering| FInstr::AtomicStore(ordering, address.clone(), value.clone(), value_ft.clone())),
                     (Some(kind), [(address, _), (value, value_ft), (order, _)]) => {
                         let op = if kind.starts_with("add_") { Some(AtomicOp::Add) }
                             else if kind.starts_with("sub_") { Some(AtomicOp::Sub) }
@@ -1256,7 +1259,10 @@ impl CodeGen {
                 res.val = Some(view);
             }
             AstNode::UnaryOp { op, expr } => {
+                let old_need_addr = self.need_addr;
+                if matches!(op, UnaryOp::AddressOf) { self.need_addr = true; }
                 let mut gd = self.gen_expr(*expr);
+                self.need_addr = old_need_addr;
 
                 let tmp = self.new_temp(&gd.ftype);
                 res.val = Some(tmp.clone());
@@ -1305,10 +1311,11 @@ impl CodeGen {
                         self.fbuild.assign_instr(
                             res_tmp.clone(),
                             FType::Ptr,
-                            FInstr::GetAddr(
-                                gd.val.clone().unwrap(), // base 
-                                FValue::new(FVal::UConst(0), FType::Usize) // offset
-                            )
+                            if matches!(gd.ftype, FType::Struct(_)) || gd.by_addr {
+                                FInstr::GetAddr(gd.val.clone().unwrap(), FValue::new(FVal::UConst(0), FType::Usize))
+                            } else {
+                                FInstr::AddressOfLocal(gd.val.clone().unwrap())
+                            }
                         ); 
 
                         res.ftype = match gd.ftype {
@@ -1327,6 +1334,12 @@ impl CodeGen {
                             },
                             other => other.clone(),
                         };
+                        if self.need_addr {
+                            res.ftype = ftype_exp;
+                            res.val = gd.val;
+                            res.by_addr = true;
+                            return res;
+                        }
                         let (ftype_exp, instr) = match &ftype_exp {
                             other if other.if_struct().is_some() => {
                                 let sn = other.if_struct().unwrap();
@@ -2897,7 +2910,7 @@ fn specialize_method_ftype(ft: &FType, template_name: &str, concrete_name: &str)
 fn contains_generic_ftype(ft: &FType) -> bool {
     match ft {
         FType::Generic(_, args) => args.is_empty() || args.iter().any(contains_generic_ftype),
-        FType::Array(el, _) => contains_generic_ftype(el),
+        FType::Array(el, _) | FType::TypePtr(el) => contains_generic_ftype(el),
         _ => false,
     }
 }

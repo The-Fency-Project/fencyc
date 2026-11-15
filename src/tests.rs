@@ -379,6 +379,12 @@ fn test_nested_generic_paths_example() {
 }
 
 #[test]
+fn test_primitive_address_example() {
+    compile(&["examples/20_primitive_address.fcy"], "testbins/20_primitive_address");
+    assert_eq!(run_bin("testbins/20_primitive_address"), "-15");
+}
+
+#[test]
 fn test_generic_unions_and_enums_example() {
     compile(&["examples/17_generic_aggregates.fcy"], "testbins/17_generic_aggregates");
     assert_eq!(run_bin("testbins/17_generic_aggregates"), "4 8");

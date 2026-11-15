@@ -195,7 +195,7 @@ impl FType {
 
     pub fn size(&self, tgt: Option<Target>) -> u64 {
         match self {
-            FType::Ptr if tgt.is_some() => {
+            FType::Ptr | FType::TypePtr(_) if tgt.is_some() => {
                 let t = tgt.unwrap();
                 t.ptrsize()
             }   
@@ -722,6 +722,9 @@ impl SemAn {
                 match *op {
                     UnaryOp::AddressOf => match rdat.ftype {
                         FType::Struct(s) => exprdat.ftype = FType::StructPtr(s),
+                        other if matches!(expr.as_ref(), AstNode::Variable(_) | AstNode::StructFieldAddr { .. } | AstNode::ArrayElem(..) | AstNode::UnaryOp { op: UnaryOp::Deref, .. }) => {
+                            exprdat.ftype = FType::TypePtr(Box::new(other));
+                        }
                         other => {
                             logger.send(LogMessage::new(
                                 LogLevel::Error(ErrKind::NoStructAddress("Address Of".to_owned(), other)),
@@ -731,6 +734,7 @@ impl SemAn {
                         }
                     },
                     UnaryOp::Deref => match rdat.ftype {
+                        FType::TypePtr(pointee) => exprdat.ftype = *pointee,
                         FType::StructPtr(s) | FType::StructHeapPtr(s) 
                             => exprdat.ftype = FType::Struct(s),
                         other => {
@@ -1372,8 +1376,9 @@ impl SemAn {
                             continue;
                         };
                                                                      
+                        let expected_arg = substitute_ftype(&overload.args[idx].ftype, &substitutions);
                         if !generic_owner_matches && !argdat.ftype
-                                .is_compatible_with(&overload.args[idx].ftype) {
+                                .is_compatible_with(&expected_arg) {
                             flag_matches = false;
                             break;
                         }
@@ -2394,7 +2399,7 @@ impl StructInfo {
             FType::none => 1,
             FType::strconst | FType::int | FType::uint | FType::double 
                 | FType::StructPtr(_) | FType::StructHeapPtr(_) | FType::Ptr
-                | FType::Range | FType::Slice(_) => {
+                | FType::Range | FType::Slice(_) | FType::TypePtr(_) => {
                 8
             }
             FType::i32 | FType::u32 | FType::single => 4,
@@ -2439,6 +2444,10 @@ pub fn substitute_ftype(ft: &FType, substitutions: &HashMap<String, FType>) -> F
         FType::Array(el, count) => FType::Array(
             Box::new(substitute_ftype(el, substitutions)), *count
         ),
+        FType::TypePtr(el) => match substitute_ftype(el, substitutions) {
+            FType::Struct(name) => FType::StructPtr(name),
+            other => FType::TypePtr(Box::new(other)),
+        },
         FType::Slice(el) => FType::Slice(Box::new(substitute_ftype(el, substitutions))),
         FType::Variadic(el) => FType::Variadic(Box::new(substitute_ftype(el, substitutions))),
         FType::Function(args, ret) => FType::Function(args.iter().map(|t| substitute_ftype(t, substitutions)).collect(), Box::new(substitute_ftype(ret, substitutions))),
@@ -2520,20 +2529,20 @@ impl StructTable {
 
     pub fn get(&self, name: &str, usemods: &Vec<String>) -> Option<StructInfo> {
         if let Some(v) = self.tab.get(name) {
-            let mut resolved = v.clone();
-            resolved.name = name.to_owned();
-            return Some(resolved)
+            return Some(v.clone())
         }; 
         let mut candidates = Vec::new();
         for modnm in usemods {
             let (alias, module) = modnm.split_once('=').unwrap_or(("", modnm.as_str()));
             let head = name.split("::").next().unwrap_or(name);
-            let nm = if !alias.is_empty() && (name == alias || name.starts_with(&format!("{}::", alias))) {
+            let nm = if name == module {
+                module.to_owned()
+            } else if !alias.is_empty() && (name == alias || name.starts_with(&format!("{}::", alias))) {
                 name.replacen(alias, module, 1)
             } else if module.rsplit("::").next() == Some(head) {
                 name.replacen(head, module, 1)
             } else { format!("{}::{}", module, name) };
-            if let Some(v) = self.tab.get(&nm) {
+            if let Some(v) = self.tab.get(&nm).or_else(|| self.tab.get(nm.rsplit("::").next().unwrap_or(&nm))) {
                 let mut resolved = v.clone();
                 resolved.name = nm;
                 candidates.push(resolved);
@@ -2709,7 +2718,7 @@ impl StructTable {
         match ft {
             FType::strconst | FType::int | FType::uint | FType::double
             | FType::StructPtr(_) | FType::StructHeapPtr(_) | FType::Ptr
-            | FType::Range | FType::Slice(_) => Ok((8, 8)),
+            | FType::Range | FType::Slice(_) | FType::TypePtr(_) => Ok((8, 8)),
             | FType::Function(..) => Ok((8, 8)),
 
             FType::i32 | FType::u32 | FType::single => Ok((4, 4)),
@@ -2759,7 +2768,7 @@ fn generic_use_from_ftype(ft: &FType, table: &StructTable) -> Option<(String, Ve
 fn contains_generic_type(ft: &FType) -> bool {
     match ft {
         FType::Generic(_, args) => args.is_empty() || args.iter().any(contains_generic_type),
-        FType::Array(el, _) | FType::Slice(el) | FType::Variadic(el) => contains_generic_type(el),
+        FType::Array(el, _) | FType::Slice(el) | FType::Variadic(el) | FType::TypePtr(el) => contains_generic_type(el),
         FType::Function(args, ret) => args.iter().any(contains_generic_type) || contains_generic_type(ret),
         _ => false,
     }

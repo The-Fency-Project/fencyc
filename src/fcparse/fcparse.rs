@@ -1340,6 +1340,14 @@ impl FcParser {
                 FType::Struct(arg_typename_start[2..].to_owned())
             }
         } else if is_s || is_h || is_ptr {
+            if is_ptr {
+                if let Some(pointee) = match_ftype(&arg_typename_start) {
+                    return FType::TypePtr(Box::new(pointee));
+                }
+                if self.generic_params.iter().any(|param| param == &arg_typename_start) {
+                    return FType::TypePtr(Box::new(FType::Generic(arg_typename_start.clone(), Vec::new())));
+                }
+            }
             let path = self.parse_path(arg_typename_start.clone())
                 .prep_module_at(&self.curmod, if is_ptr { 0 } else { 2 });
             let base = strip_type_prefix(&path.path_to_string());

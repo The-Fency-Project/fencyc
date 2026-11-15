@@ -279,6 +279,9 @@ pub enum FInstr {
 
     Alloca(u64, u64), // alignment, count 
 
+    AddressOfLocal(FValue), // address of a named local's storage
+    AtomicLoad(AtomicOrdering, FValue, FType),
+    AtomicStore(AtomicOrdering, FValue, FValue, FType),
     Load(FValue, FType), // src, ft
     Store(FValue, FValue, FType), // dst, src, ft  
     GetAddr(FValue, FValue), // loads addr. args: base, offset 
@@ -316,6 +319,9 @@ impl std::fmt::Display for FInstr {
 
             FInstr::Alloca(align, ct) => write!(f, "alloca{align} {ct}"),
 
+            FInstr::AddressOfLocal(value) => write!(f, "address_of_local {value}"),
+            FInstr::AtomicLoad(order, address, ft) => write!(f, "atomic_load_{order:?} {ft} {address}"),
+            FInstr::AtomicStore(order, address, value, ft) => write!(f, "atomic_store_{order:?} {ft} {address}, {value}"),
             FInstr::Load(src, ft) => write!(f, "load {ft} {src}"),
             FInstr::Store(dst, src, ft) => write!(f, "store {dst} {ft} {src}"),
 

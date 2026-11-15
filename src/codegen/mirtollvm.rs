@@ -6,7 +6,7 @@ use inkwell::{
     AddressSpace, AtomicOrdering as LLVMOrdering, AtomicRMWBinOp, FloatPredicate, IntPredicate, OptimizationLevel, builder::Builder, context::Context, module::{Linkage, Module}, passes::PassBuilderOptions, targets::{FileType, InitializationConfig, Target as LTarget, TargetMachine}, types::{
         AnyType, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, FloatType, IntType, PointerType, StructType
     }, values::{
-        AnyValue, BasicMetadataValueEnum, BasicValueEnum, FloatValue, FunctionValue, GlobalValue, IntValue, PointerValue, ValueKind
+        AnyValue, BasicMetadataValueEnum, BasicValue, BasicValueEnum, FloatValue, FunctionValue, GlobalValue, IntValue, PointerValue, ValueKind
     } 
 };
 
@@ -30,6 +30,16 @@ pub struct LLVMBackend<'ctx> {
 }
 
 impl<'ctx> LLVMBackend<'ctx> {
+    fn atomic_order(order: AtomicOrdering) -> LLVMOrdering {
+        match order {
+            AtomicOrdering::Relaxed => LLVMOrdering::Monotonic,
+            AtomicOrdering::Acquire => LLVMOrdering::Acquire,
+            AtomicOrdering::Release => LLVMOrdering::Release,
+            AtomicOrdering::AcqRel => LLVMOrdering::AcquireRelease,
+            AtomicOrdering::SeqCst => LLVMOrdering::SequentiallyConsistent,
+        }
+    }
+
     pub fn new(context: &'ctx Context, module_name: &str, tgtm: TargetMachine) -> Self {
         Self {
             context,
@@ -128,7 +138,7 @@ impl<'ctx> LLVMBackend<'ctx> {
     fn is_ptr_like(ft: &FType) -> bool {
         matches!(
             ft,
-            FType::Ptr
+            FType::Ptr | FType::TypePtr(_)
                 | FType::Function(..)
                 | FType::Array(..)
                 | FType::strconst
@@ -181,8 +191,8 @@ impl<'ctx> LLVMBackend<'ctx> {
             FType::uint | FType::int => self.i64_ty().into(),
             FType::single => self.f32_ty().into(),
             FType::double => self.f64_ty().into(),
-            FType::Function(..) | FType::Ptr | FType::strconst | FType::StructPtr(_)
-                | FType::StructHeapPtr(_) | FType::Struct(_)
+            FType::Function(..) | FType::Ptr | FType::TypePtr(_) | FType::strconst | FType::StructPtr(_)
+                | FType::StructHeapPtr(_) | FType::TypePtr(_) | FType::Struct(_)
                 | FType::Range | FType::Slice(_) => {
                 self.ptr_ty().into()
             }
@@ -226,7 +236,7 @@ impl<'ctx> LLVMBackend<'ctx> {
             FType::uint | FType::int => self.i64_ty().const_zero().into(),
             FType::single => self.f32_ty().const_float(0.0).into(),
             FType::double => self.f64_ty().const_float(0.0).into(),
-            FType::Function(..) | FType::Ptr | FType::strconst | FType::StructPtr(_) | FType::StructHeapPtr(_)
+            FType::Function(..) | FType::Ptr | FType::TypePtr(_) | FType::strconst | FType::StructPtr(_) | FType::StructHeapPtr(_)
                 | FType::Range | FType::Slice(_) => {
                 self.ptr_ty().const_null().into()
             }
@@ -836,6 +846,19 @@ impl<'ctx> LLVMBackend<'ctx> {
             }
 
 
+            FInstr::AddressOfLocal(value) => {
+                let FVal::VarTmp(name) = &value.val else { panic!("address requires local storage") };
+                self.ensure_local_slot(name, &value.ftype).into()
+            }
+            FInstr::AtomicLoad(ordering, address, ft) => {
+                let (address, _) = self.operand_value(address);
+                let ty = self.llvm_type_of(ft);
+                let loaded = self.builder.build_load(ty, address.into_pointer_value(), "atomic.load").unwrap();
+                let instruction = loaded.as_instruction_value().unwrap();
+                instruction.set_atomic_ordering(Self::atomic_order(*ordering)).unwrap();
+                instruction.set_alignment(self.target_machine.get_target_data().get_pointer_byte_size(None)).unwrap();
+                loaded
+            }
             FInstr::Load(fv, ft) => {
                 let (addr, _) = self.operand_value(fv);
                 let ptr = addr.into_pointer_value();
@@ -901,7 +924,8 @@ impl<'ctx> LLVMBackend<'ctx> {
             FInstr::AtomicRmw(op, ordering, addr, value, ft) => {
                 let (address, _) = self.operand_value(addr);
                 let (value, value_ft) = self.operand_value(value);
-                let value = self.cast_value(value, &value_ft, ft, "atomic.value").into_int_value();
+                let rmw_type = if Self::is_ptr_like(ft) { FType::uint } else { ft.clone() };
+                let value = self.cast_value(value, &value_ft, &rmw_type, "atomic.value").into_int_value();
                 let op = match op {
                     AtomicOp::Add => AtomicRMWBinOp::Add,
                     AtomicOp::Sub => AtomicRMWBinOp::Sub,
@@ -910,16 +934,9 @@ impl<'ctx> LLVMBackend<'ctx> {
                     AtomicOp::Xor => AtomicRMWBinOp::Xor,
                     AtomicOp::Exchange => AtomicRMWBinOp::Xchg,
                 };
-                let ordering = match ordering {
-                    AtomicOrdering::Relaxed => LLVMOrdering::Monotonic,
-                    AtomicOrdering::Acquire => LLVMOrdering::Acquire,
-                    AtomicOrdering::Release => LLVMOrdering::Release,
-                    AtomicOrdering::AcqRel => LLVMOrdering::AcquireRelease,
-                    AtomicOrdering::SeqCst => LLVMOrdering::SequentiallyConsistent,
-                };
-                self.builder.build_atomicrmw(op, address.into_pointer_value(), value, ordering)
-                    .expect("atomicrmw")
-                    .into()
+                let result = self.builder.build_atomicrmw(op, address.into_pointer_value(), value, Self::atomic_order(*ordering))
+                    .expect("atomicrmw");
+                self.cast_value(result.into(), &rmw_type, ft, "atomic.result")
             }
             other => unimplemented!("Lower instr {}", other)
         }
@@ -1187,7 +1204,7 @@ impl<'ctx> LLVMBackend<'ctx> {
                 let al = td.get_preferred_alignment(&st.as_any_type_enum());
                 (s, al.into())
             }
-            FType::Ptr | FType::Usize => (ptr_size as u64, ptr_size as u64),
+            FType::Ptr | FType::TypePtr(_) | FType::Usize => (ptr_size as u64, ptr_size as u64),
             other => (other.size(None), other.size(None))
         }
     }
@@ -1341,6 +1358,14 @@ impl<'ctx> MIRTranslator for LLVMBackend<'ctx> {
                     .expect("call");
             }
 
+            FInstr::AtomicStore(ordering, address, value, ft) => {
+                let (address, _) = self.operand_value(address);
+                let (value, source_type) = self.operand_value(value);
+                let value = self.cast_value(value, &source_type, ft, "atomic.store.value");
+                let instruction = self.builder.build_store(address.into_pointer_value(), value).unwrap();
+                instruction.set_atomic_ordering(Self::atomic_order(*ordering)).unwrap();
+                instruction.set_alignment(self.target_machine.get_target_data().get_pointer_byte_size(None)).unwrap();
+            }
             FInstr::Store(dst, src, ft) => {
                 let (dst_v, dst_ft) = self.operand_value(dst);
                 let dst_ptr = dst_v.into_pointer_value();

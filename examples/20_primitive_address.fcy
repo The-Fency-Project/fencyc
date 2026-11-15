@@ -1,0 +1,7 @@
+pub extern func printf(format: str, ...) -> i32;
+func main() {
+    let a: int = -15;
+    let a_ptr: *int = &a;
+    printf("%ld\n", *a_ptr);
+    return;
+}
